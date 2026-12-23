@@ -2,7 +2,7 @@
 set -e
 
 # Start totp_auth via spawn-fcgi
-spawn-fcgi -n -u nginx -s /var/run/nginx-auth/sock -M 666 \
+spawn-fcgi -n -u nginx -g nginx -s /var/run/nginx-auth/sock -M 660 \
     /usr/bin/nginx-auth /etc/nginx/nginx-auth.conf &
 
 # Start nginx

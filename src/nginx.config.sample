@@ -13,7 +13,7 @@ server {
 	# Authentication related endpoints
 	location ~ /(auth|login|logout)$ {
 		include         fastcgi_params;
-		fastcgi_pass    unix:/var/www/totp_auth/sock;
+		fastcgi_pass    unix:/var/run/nginx-auth/sock;
 	}
 
 	# Website root
@@ -34,23 +34,13 @@ server {
 	server_name examplehost.com;
 
 	location @error401 {
-		return 302 https://examplehost.com/login?follow_page=$scheme://$http_host$request_uri;
+		return 302 https://examplehost.com/your/path/of/choice/login?follow_page=$scheme://$http_host$request_uri;
 	}
 
 	# Authentication related endpoints
-	location ~ /auth $ {
+	location ~ ^/(auth|your/path/of/choice/(login|logout))$ {
 		include         fastcgi_params;
-		fastcgi_pass    unix:/var/www/totp_auth/sock;
-	}
-	location ~ /your/path/of/choice/login $ {
-		include         fastcgi_params;
-		rewrite         ^/.*$ /login break;
-		fastcgi_pass    unix:/var/www/totp_auth/sock;
-	}
-	location ~ /your/path/of/choice/logout $ {
-		include         fastcgi_params;
-		rewrite         ^/.*$ /logout break;
-		fastcgi_pass    unix:/var/www/totp_auth/sock;
+		fastcgi_pass    unix:/var/run/nginx-auth/sock;
 	}
 
 	# Website root (ie. a PHP website)
@@ -72,4 +62,3 @@ server {
 		include fastcgi_params;
 	}
 }
-

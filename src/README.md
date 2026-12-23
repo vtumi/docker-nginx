@@ -62,10 +62,9 @@ webs = (
 );
 ```
 
-The `secret` variable is a random secret string that must be the same across
-servers (frontends) in case the service is replicated. This string is used to
-calculate the HMAC for the authentication cookies. If empty, it will be generated
-at startup, and this will cause logout of all users on a server restart.
+Set `secret` to a private random string of at least 16 bytes and replace the
+example value before deployment. Empty and shorter values prevent startup.
+Use the same value on all replicas. Changing it invalidates existing sessions.
 
 Each entry in `webs` must have a valid `hostname` which must match the hostname
 for the vhost in the nginx configuration. Since the authenticator supports
@@ -74,6 +73,7 @@ variable (currently only one exists: "gradient").
 
 Each web has a list of configured `users` with a `password`, `username` and a
 `totp` secret (base32 encoded). Passwords must be stored as **bcrypt hashes**.
+TOTP replay tracking is local to each running authentication process.
 
 To generate a password hash:
 
@@ -81,9 +81,14 @@ To generate a password hash:
 htpasswd -nbBC 12 "" 'yourpassword' | cut -d: -f2
 ```
 
-A cookie validity period (in seconds) must be
-specified in `duration`, after this time the user will be logged out.
-Optionally the `digit` count and `period` (in seconds) can be specified, being
+Use the same bcrypt cost for all users in a directory. The unknown-user check
+uses the first account in that group as its timing reference.
+
+Set `duration` to a positive number of seconds. A session can renew when less
+than half of its lifetime remains. It expires at most four times `duration`
+after the original login, including renewals.
+
+Optionally the `digits` count and `period` (in seconds) can be specified, being
 6 and 30 the respective defaults. The default hashing algorithm is SHA1 but can
 be changed by specifying a new `algorithm` with possible values being "sha1",
 "sha-256" and "sha-512".
@@ -98,7 +103,7 @@ After=network.target
 [Service]
 User=root
 Type=simple
-ExecStart=/usr/bin/spawn-fcgi -u www-data -s /var/www/totp_auth/sock -M 666 -n /usr/local/bin/totp_auth.bin /var/www/totp_auth/config.conf
+ExecStart=/usr/bin/spawn-fcgi -u www-data -g www-data -s /var/www/totp_auth/sock -M 660 -n /usr/local/bin/totp_auth.bin /var/www/totp_auth/config.conf
 Restart=on-failure
 
 [Install]
@@ -111,43 +116,38 @@ In this example we use a local socket file for the fastcgi connection.
 nginx config
 ------------
 
-First of all, for a given vhost, we need to create the necessary auth endpoints:
+See [nginx.config.sample](nginx.config.sample) for
+the Docker socket path and an example with custom login and logout URLs.
 
-```
-# Authentication related endpoints
+Each user may have a `path` such as `path = "/admin";`. Omitting the field
+assigns the user to `/`. Use an absolute directory path without query strings,
+fragments, escapes, whitespace or dot segments. A trailing slash is removed.
+Invalid paths stop startup. The most specific directory wins, so credentials
+for `/` cannot authorize `/admin` if a separate `/admin` group exists.
+
+The same location handles `/auth`, `/login`, `/logout` and directory endpoints
+such as `/admin/logout`. These suffixes are reserved for authentication.
+
+```nginx
 location ~ /(auth|login|logout)$ {
-    include         fastcgi_params;
-    fastcgi_pass    unix:/var/www/totp_auth/sock;
-    break;
+    include fastcgi_params;
+    fastcgi_pass unix:/var/run/nginx-auth/sock;
 }
-```
 
-If these endspoints don't match your server, you will have to pick different
-paths and rewrite the URLs to match them.
-
-Then, in every location directive, you need to add the authentication request:
-
-```
-location ~ {
+location / {
     auth_request /auth;
+    auth_request_set $auth_cookie $upstream_http_set_cookie;
+    add_header Set-Cookie $auth_cookie;
     error_page 401 = @error401;
+    root /path/to/website;
 }
-```
 
-This will cause nginx to call /auth every time you load a resource (locally)
-to figure out whether the user is allowed or not (by forwarding the requests
-headers so that the service can validate the cookie). On error the 401 status
-code will be thrown, which we need to redirect to the right login page, ie:
-
-```
 location @error401 {
-    return 302 https://yourwebsite.com/login?follow_page=$scheme://$http_host$request_uri;
+    return 302 /login?follow_page=$scheme://$http_host$request_uri;
 }
 ```
 
-This will cause a 302 redirect whenever the user doesn't have access. The
-original URL is passed so that it can be redirected back once done.
-
-And... that's pretty much it!
-
-
+Directory rules apply to the original public path in `REQUEST_URI`, before
+internal rewrites. Directory-specific accounts require a valid original URI.
+Logout clears the cookie for the matching directory and returns to the
+sibling login page.

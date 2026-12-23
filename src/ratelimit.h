@@ -1,39 +1,52 @@
-
 #ifndef __RATELIMITER__HH__
 #define __RATELIMITER__HH__
 
-#include <string>
-#include <unordered_map>
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
 #include <mutex>
-#include <shared_mutex>
+#include <thread>
+#include <unordered_map>
 
 class RateLimiter {
 private:
+	static constexpr size_t MAX_TRACKED_IPS = 65536;
+
 	std::unordered_map<uint64_t, uint32_t> limiters;
-	mutable std::shared_mutex m;  // Mutex for hashmap updates
+	mutable std::mutex m;
+	std::condition_variable cv;
 	uint32_t hits_per_second;
 	std::thread refiller;
-	std::atomic<bool> end;
+	bool end;
 
 public:
-	// Checks whether we hit the limit
-	bool check(uint64_t iphash) const {
-		std::shared_lock lock(m);
-		return (limiters.count(iphash) && limiters.at(iphash) > hits_per_second);
-	}
-	// Accounts one access to the given access ID
-	void consume(uint64_t iphash) {
-		std::unique_lock lock(m);
-		limiters[iphash]++;
+	// Atomically checks and consumes one quota unit. Returns true if allowed, false if blocked.
+	bool allow(uint64_t iphash) {
+		std::lock_guard<std::mutex> lock(m);
+		auto it = limiters.find(iphash);
+		if (it == limiters.end()) {
+			// Bound memory against spoofed/distributed floods (fail-closed until next tick)
+			if (limiters.size() >= MAX_TRACKED_IPS)
+				return false;
+			if (hits_per_second == 0)
+				return false;
+			limiters.emplace(iphash, 1);
+			return true;
+		}
+		if (it->second >= hits_per_second)
+			return false;
+		it->second++;
+		return true;
 	}
 
-	RateLimiter(unsigned maxhps)
-	 : hits_per_second(maxhps), end(false) {
+	explicit RateLimiter(unsigned maxhps)
+		: hits_per_second(maxhps), end(false) {
 		refiller = std::thread([this] {
+			std::unique_lock<std::mutex> lock(m);
 			while (!this->end) {
-				sleep(1);
+				cv.wait_for(lock, std::chrono::seconds(1), [this] { return this->end; });
 				if (!this->end) {
-					std::unique_lock lock(m);
 					this->limiters.clear();
 				}
 			}
@@ -41,10 +54,13 @@ public:
 	}
 
 	~RateLimiter() {
-		end = true;
+		{
+			std::lock_guard<std::mutex> lock(m);
+			end = true;
+		}
+		cv.notify_all();
 		refiller.join();
 	}
 };
 
 #endif
-
